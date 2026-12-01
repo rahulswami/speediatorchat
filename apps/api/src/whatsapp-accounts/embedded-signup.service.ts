@@ -58,6 +58,8 @@ export const ACCOUNT_PUBLIC_FIELDS = {
   historySyncProgress: true,
   historySyncDeclinedAt: true,
   lastSetupError: true,
+  // The app ID is public; the secret never leaves the server.
+  webhookAppId: true,
   createdAt: true,
 } as const;
 

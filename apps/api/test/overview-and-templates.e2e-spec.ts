@@ -97,6 +97,19 @@ describe('Overview report, contact edits and template variables (e2e)', () => {
     expect((await api(a.token).delete(`/contacts/${own.id}`)).status).toBe(204);
   });
 
+  it("never lets one organization set or read another's webhook app", async () => {
+    const a = await setupOrg('wa-a');
+    const b = await setupOrg('wa-b');
+    const put = (token: string, id: string) =>
+      request(app.getHttpServer()).put(`/v1/whatsapp-accounts/${id}/webhook-app`).set('Authorization', `Bearer ${token}`)
+        .send({ appId: '1234567890', appSecret: '0123456789abcdef0123456789abcdef' });
+
+    expect((await put(a.token, b.accountId)).status).toBe(404);
+    expect((await api(a.token).delete(`/whatsapp-accounts/${b.accountId}/webhook-app`)).status).toBe(404);
+    const list = await api(a.token).get('/whatsapp-accounts');
+    expect(JSON.stringify(list.body)).not.toContain('webhookAppSecret');
+  });
+
   it('refuses a campaign that leaves template variables empty', async () => {
     const a = await setupOrg('cv-a');
     const template = await prisma.template.create({

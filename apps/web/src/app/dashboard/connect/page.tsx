@@ -10,6 +10,7 @@ import {
   type FbSdk,
 } from './embedded-signup';
 import { ManualConnectForm } from './manual-connect-form';
+import { WebhookAppSettings } from './webhook-app-settings';
 
 interface WhatsappAccount {
   id: string;
@@ -26,6 +27,7 @@ interface WhatsappAccount {
   historySyncProgress: number | null;
   historySyncDeclinedAt: string | null;
   lastSetupError: string | null;
+  webhookAppId: string | null;
 }
 
 function historyNote(a: WhatsappAccount): string | null {
@@ -135,6 +137,7 @@ export default function ConnectWhatsAppPage() {
   const [retrying, setRetrying] = useState<string | null>(null);
   const [showManual, setShowManual] = useState(false);
   const [checking, setChecking] = useState<string | null>(null);
+  const [appPanel, setAppPanel] = useState<string | null>(null);
   const [checkResults, setCheckResults] = useState<Record<string, CheckResult | { error: string }>>({});
   const [sdk, setSdk] = useState<FbSdk | null>(null);
   // Bumped on cancel so a late answer from an abandoned popup is ignored.
@@ -317,6 +320,7 @@ export default function ConnectWhatsAppPage() {
                     {a.displayPhoneNumber ?? `Phone number ID ${a.phoneNumberId}`}
                     {a.isOnBizApp && ' · also on WhatsApp Business app'}
                     {a.connectionMethod === 'MANUAL' && ' · connected manually'}
+                    {a.webhookAppId && ` · webhooks via app ${a.webhookAppId}`}
                   </p>
                   {historyNote(a) && <p className="text-xs text-muted-foreground mt-0.5">{historyNote(a)}</p>}
                   {a.status !== 'CONNECTED' && a.lastSetupError && (
@@ -331,6 +335,12 @@ export default function ConnectWhatsAppPage() {
                     className="text-xs border rounded-md px-2 py-1 disabled:opacity-60"
                   >
                     {checking === a.id ? 'Checking…' : 'Check connection'}
+                  </button>
+                  <button
+                    onClick={() => setAppPanel((cur) => (cur === a.id ? null : a.id))}
+                    className="text-xs border rounded-md px-2 py-1"
+                  >
+                    {a.webhookAppId ? 'Webhook app' : 'Use own Meta app'}
                   </button>
                   {a.status === 'SETUP_INCOMPLETE' && (
                     <button
@@ -353,6 +363,7 @@ export default function ConnectWhatsAppPage() {
                 </div>
                </div>
                 {checkResults[a.id] && <CheckPanel result={checkResults[a.id]} />}
+                {appPanel === a.id && <WebhookAppSettings accountId={a.id} onChanged={loadAccounts} />}
               </li>
             ))}
           </ul>

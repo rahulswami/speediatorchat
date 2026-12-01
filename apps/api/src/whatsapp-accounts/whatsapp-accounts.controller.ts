@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Put,
   Delete,
   Body,
   Param,
@@ -13,6 +14,7 @@ import { z } from 'zod';
 import { WhatsappAccountsService } from './whatsapp-accounts.service';
 import { EmbeddedSignupService } from './embedded-signup.service';
 import { ConnectionCheckService } from './connection-check.service';
+import { WebhookAppService } from './webhook-app.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequestUser } from '@speediator/types';
@@ -35,6 +37,12 @@ const EmbeddedSignupSchema = z.object({
   event: z.enum(['FINISH', 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING']),
 });
 
+const WebhookAppSchema = z.object({
+  appId: metaId,
+  // Meta app secrets are 32 hex characters.
+  appSecret: z.string().trim().regex(/^[a-f0-9]{32}$/i, 'App secret: the 32-character value from App settings → Basic'),
+});
+
 @UseGuards(JwtAuthGuard)
 @Controller('whatsapp-accounts')
 export class WhatsappAccountsController {
@@ -42,12 +50,34 @@ export class WhatsappAccountsController {
     private readonly service: WhatsappAccountsService,
     private readonly embeddedSignup: EmbeddedSignupService,
     private readonly connectionCheck: ConnectionCheckService,
+    private readonly webhookApp: WebhookAppService,
   ) {}
 
   @Post(':id/check')
   @HttpCode(200)
   async check(@CurrentUser() user: RequestUser, @Param('id') id: string) {
     return this.connectionCheck.check(user.orgId, id);
+  }
+
+  /** The business's own Meta app, when its webhooks come from that app instead of ours. */
+  @Get(':id/webhook-app')
+  async getWebhookApp(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.webhookApp.get(user.orgId, id);
+  }
+
+  @Put(':id/webhook-app')
+  async setWebhookApp(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(WebhookAppSchema)) body: z.infer<typeof WebhookAppSchema>,
+  ) {
+    return this.webhookApp.set(user.orgId, id, body);
+  }
+
+  @Delete(':id/webhook-app')
+  @HttpCode(204)
+  async clearWebhookApp(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    await this.webhookApp.clear(user.orgId, id);
   }
 
   /** Raw file body; see readUploadedFile for the headers it needs. */

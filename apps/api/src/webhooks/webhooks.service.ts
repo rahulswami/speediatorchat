@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
+import type { WebhookSigner } from './guards/webhook-signature.guard';
 
 export const WEBHOOK_QUEUE = 'webhook-events';
 
@@ -51,15 +52,19 @@ export class WebhooksService {
    * customers. Each change is stored as its own event so it is routed to the right
    * organization and the consumer handles exactly one change per event.
    */
-  async handleIncoming(payload: object): Promise<void> {
+  async handleIncoming(payload: object, signer: WebhookSigner = { scope: 'platform' }): Promise<void> {
     const raw = normalize(payload as WebhookPayload & BareValue);
 
     for (const entry of raw.entry ?? []) {
       for (const change of entry.changes ?? []) {
-        const account = await this.findAccount(entry.id, change);
+        // A business's own app may only report on the numbers it was saved on.
+        const scope = signer.scope === 'app' ? { id: { in: signer.accountIds } } : {};
+        const account = await this.findAccount(entry.id, change, scope);
         if (!account) {
           this.logger.warn(
-            `Dropping webhook change "${change.field}" for unknown account (entry ${entry.id})`,
+            signer.scope === 'app'
+              ? `Dropping webhook change "${change.field}": Meta app ${signer.appId} is not set on this number (entry ${entry.id})`
+              : `Dropping webhook change "${change.field}" for unknown account (entry ${entry.id})`,
           );
           continue;
         }
@@ -77,12 +82,16 @@ export class WebhooksService {
     }
   }
 
-  private async findAccount(entryId: string | undefined, change: WebhookChange) {
+  private async findAccount(
+    entryId: string | undefined,
+    change: WebhookChange,
+    scope: { id?: { in: string[] } } = {},
+  ) {
     const select = { id: true, organizationId: true };
 
     const phoneNumberId = change.value?.metadata?.phone_number_id;
     if (phoneNumberId) {
-      return this.prisma.whatsappAccount.findFirst({ where: { phoneNumberId }, select });
+      return this.prisma.whatsappAccount.findFirst({ where: { phoneNumberId, ...scope }, select });
     }
 
     // account_update and other account-level fields have no phone number. Meta's examples
@@ -90,7 +99,7 @@ export class WebhooksService {
     const wabaId = change.value?.waba_info?.waba_id ?? entryId;
     if (!wabaId) return null;
     return this.prisma.whatsappAccount.findFirst({
-      where: { wabaId },
+      where: { wabaId, ...scope },
       orderBy: { createdAt: 'desc' },
       select,
     });

@@ -14,9 +14,10 @@ describe('WebhooksService.handleIncoming', () => {
     queued = [];
     const prisma = {
       whatsappAccount: {
-        findFirst: jest.fn(async ({ where }: { where: { phoneNumberId?: string; wabaId?: string } }) => {
+        findFirst: jest.fn(async ({ where }: { where: { phoneNumberId?: string; wabaId?: string; id?: { in: string[] } } }) => {
           const a = accounts.find((x) =>
-            where.phoneNumberId ? x.phoneNumberId === where.phoneNumberId : x.wabaId === where.wabaId,
+            (where.phoneNumberId ? x.phoneNumberId === where.phoneNumberId : x.wabaId === where.wabaId) &&
+            (!where.id || where.id.in.includes(x.id)),
           );
           return a ? { id: a.id, organizationId: a.organizationId } : null;
         }),
@@ -35,6 +36,20 @@ describe('WebhooksService.handleIncoming', () => {
   const messageChange = (phoneNumberId: string, wamid: string) => ({
     field: 'messages',
     value: { metadata: { phone_number_id: phoneNumberId }, messages: [{ id: wamid }] },
+  });
+
+  it("drops changes a business's own app signed for a number it is not saved on", async () => {
+    await service.handleIncoming(
+      {
+        object: 'whatsapp_business_account',
+        entry: [
+          { id: 'WABA_A', changes: [messageChange('PN_A', 'wamid.own')] },
+          { id: 'WABA_B', changes: [messageChange('PN_B', 'wamid.forged')] },
+        ],
+      },
+      { scope: 'app', appId: '777', accountIds: ['acc-a'] },
+    );
+    expect(created.map((e) => e.whatsappAccountId)).toEqual(['acc-a']);
   });
 
   it('stores each change of a batched delivery as its own event for the right organization', async () => {

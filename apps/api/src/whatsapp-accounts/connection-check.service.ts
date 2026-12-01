@@ -61,7 +61,7 @@ export class ConnectionCheckService {
 
     try {
       const apps = await this.meta.listSubscribedApps(account.wabaId, accessToken);
-      const ourIds = webhookAppIds(this.config);
+      const ourIds = [...webhookAppIds(this.config), ...(account.webhookAppId ? [account.webhookAppId] : [])];
       const subscribed = ourIds.length ? apps.some((a) => !!a.id && ourIds.includes(a.id)) : apps.length > 0;
       checks.push({
         key: 'webhooks',

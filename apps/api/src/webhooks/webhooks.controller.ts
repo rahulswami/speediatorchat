@@ -4,6 +4,7 @@ import {
   Post,
   Query,
   Body,
+  Req,
   Res,
   HttpCode,
   UseGuards,
@@ -12,7 +13,7 @@ import {
 import { SkipThrottle } from '@nestjs/throttler';
 import type { FastifyReply } from 'fastify';
 import { WebhooksService } from './webhooks.service';
-import { WebhookSignatureGuard } from './guards/webhook-signature.guard';
+import { WebhookSignatureGuard, WEBHOOK_SIGNER, type WebhookSigner } from './guards/webhook-signature.guard';
 import { ConfigService } from '@nestjs/config';
 import { timingSafeEqual } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -72,9 +73,10 @@ export class WebhooksController {
   @Post('whatsapp')
   @HttpCode(200)
   @UseGuards(WebhookSignatureGuard)
-  async receive(@Body() body: object) {
+  async receive(@Body() body: object, @Req() req: Record<string, unknown>) {
+    const signer = (req[WEBHOOK_SIGNER] as WebhookSigner | undefined) ?? { scope: 'platform' };
     // Fire-and-forget; errors logged inside service
-    this.service.handleIncoming(body).catch((err) =>
+    this.service.handleIncoming(body, signer).catch((err) =>
       this.logger.error('Webhook store failed', err),
     );
     return { status: 'ok' };

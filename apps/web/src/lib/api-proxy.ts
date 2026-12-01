@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 
 const API_URL = process.env.API_URL ?? 'http://localhost:3001';
 
-type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /** Forwards a request to the NestJS API with the signed-in user's access token. */
 export async function forwardToApi(path: string, init: { method: Method; body?: unknown }) {

@@ -241,6 +241,19 @@ export class WhatsAppOnboardingClient {
     return body.access_token;
   }
 
+  /**
+   * Confirms an app ID and secret belong together: Graph accepts "appId|appSecret" as an app
+   * access token only when they match. Nothing is changed in Meta.
+   */
+  async verifyAppCredentials(appId: string, appSecret: string): Promise<{ id: string; name?: string }> {
+    const res = await fetch(`${this.baseUrl}/${appId}?fields=id,name`, {
+      headers: { Authorization: `Bearer ${appId}|${appSecret}` },
+    });
+    const body = (await res.json().catch(() => ({}))) as { id?: string; name?: string };
+    if (!res.ok || body.id !== appId) throw new WhatsAppApiError(res.status, body);
+    return { id: body.id, name: body.name };
+  }
+
   async getPhoneNumber(phoneNumberId: string, accessToken: string): Promise<PhoneNumberDetails> {
     const res = await fetchWithRetry(`${this.baseUrl}/${phoneNumberId}?fields=${PHONE_NUMBER_FIELDS}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
