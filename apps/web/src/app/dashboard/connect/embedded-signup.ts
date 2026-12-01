@@ -68,6 +68,27 @@ export function loadFacebookSdk(config: EmbeddedSignupConfig): Promise<FbSdk> {
   return sdkPromise;
 }
 
+type SessionData = Record<string, unknown>;
+
+const firstId = (v: unknown): string | undefined => {
+  const id = Array.isArray(v) ? v[0] : v;
+  return typeof id === 'string' && id ? id : undefined;
+};
+
+/**
+ * The WhatsApp account the customer picked. Embedded Signup v4 sends `waba_id` (plus `waba_ids`
+ * when several were shared); v5 renamed WABAs to messaging accounts and sends
+ * `messaging_account_ids` instead. Either ID works with the Graph API WABA endpoints.
+ */
+export function readSessionInfo(event: string, d: SessionData): Omit<SignupResult, 'code'> {
+  return {
+    event: event as SignupFinishEvent,
+    wabaId: firstId(d.waba_id) ?? firstId(d.messaging_account_ids) ?? firstId(d.waba_ids) ?? '',
+    phoneNumberId: firstId(d.phone_number_id),
+    businessId: firstId(d.business_id),
+  };
+}
+
 function isFacebookOrigin(origin: string): boolean {
   try {
     const { protocol, hostname } = new URL(origin);
@@ -93,27 +114,24 @@ export async function runEmbeddedSignup(fb: FbSdk, config: EmbeddedSignupConfig)
   let failure: Error | null = null;
 
   const onMessage = (event: MessageEvent) => {
-    if (!isFacebookOrigin(event.origin) || typeof event.data !== 'string') return;
-    let data: { type?: string; event?: string; data?: Record<string, string> };
+    if (!isFacebookOrigin(event.origin)) return;
+    let data: { type?: string; event?: string; data?: SessionData };
     try {
-      data = JSON.parse(event.data);
+      data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
     } catch {
       return;
     }
+    if (!data || typeof data !== 'object') return;
     if (data.type !== 'WA_EMBEDDED_SIGNUP') return;
 
     const d = data.data ?? {};
     if (data.event === 'FINISH' || data.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
-      session = {
-        event: data.event,
-        wabaId: d.waba_id,
-        phoneNumberId: d.phone_number_id || undefined,
-        businessId: d.business_id || undefined,
-      };
+      session = readSessionInfo(data.event, d);
     } else if (data.event === 'CANCEL') {
-      failure = new SignupCancelled(d.current_step);
+      failure = new SignupCancelled(typeof d.current_step === 'string' ? d.current_step : undefined);
     } else if (data.event === 'ERROR') {
-      failure = new Error(d.error_message || 'Facebook reported an error during sign-up.');
+      const message = typeof d.error_message === 'string' ? d.error_message : 'Facebook reported an error during sign-up.';
+      failure = new Error(d.error_code ? `${message} (code ${String(d.error_code)})` : message);
     }
   };
 

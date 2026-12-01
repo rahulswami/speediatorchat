@@ -93,6 +93,21 @@ describe('WhatsApp Embedded Signup (e2e)', () => {
     expect(res.body).toMatchObject({ enabled: true, appId: '1234567890', configId: '9876543210' });
   });
 
+  it('does not register a number another provider already runs on the Cloud API, keeping its existing entry', async () => {
+    const org = await prisma.organization.findFirstOrThrow({ where: { slug: 'es-a' } });
+    const manual = await prisma.whatsappAccount.create({
+      data: { organizationId: org.id, wabaId: '555000', phoneNumberId: '111222333', displayName: 'Manual', encryptedToken: 'x', iv: 'x', authTag: 'x' },
+    });
+    meta.getPhoneNumber.mockResolvedValue({ id: '111222333', display_phone_number: '+91 98765 43210', verified_name: 'Acme Store', platform_type: 'CLOUD_API' });
+
+    const res = await signup(tokenA, { code: 'one-time-code', wabaId: '555000', phoneNumberId: '111222333', event: 'FINISH' });
+
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ id: manual.id, status: 'CONNECTED', connectionMethod: 'EMBEDDED_SIGNUP' });
+    expect(meta.registerPhoneNumber).not.toHaveBeenCalled();
+    expect(meta.subscribeAppToWaba).toHaveBeenCalled();
+  });
+
   it('connects a new number: stores the token encrypted, links webhooks and registers it', async () => {
     const res = await signup(tokenA, { code: 'one-time-code', wabaId: '555000', phoneNumberId: '111222333', event: 'FINISH' });
 

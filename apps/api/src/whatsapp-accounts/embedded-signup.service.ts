@@ -144,6 +144,9 @@ export class EmbeddedSignupService {
       disconnectedAt: null,
       // A new token means the webhook subscription must be made again.
       webhooksSubscribedAt: null,
+      // Already live on the Cloud API (often through another provider): registering again
+      // would need that number's existing two-step PIN, and could change it.
+      ...(phone.platform_type === 'CLOUD_API' ? { registeredAt: new Date() } : {}),
     };
 
     const existing = await this.prisma.whatsappAccount.findFirst({
