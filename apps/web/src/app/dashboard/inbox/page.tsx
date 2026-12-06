@@ -20,6 +20,7 @@ interface Conversation {
   sessionExpiresAt: string | null;
   whatsappAccountId: string;
   contact: { id: string; phone: string; name: string | null };
+  whatsappAccount?: { id: string; displayName: string; displayPhoneNumber: string | null };
   messages: Array<{ id: string; type?: string; content: InboxMessage['content']; direction: string }>;
 }
 
@@ -53,6 +54,13 @@ const ATTACH_TYPES: Record<string, { kind: 'image' | 'video' | 'document'; maxMb
   'video/mp4': { kind: 'video', maxMb: 16 },
   'application/pdf': { kind: 'document', maxMb: 16 },
 };
+
+/** "Dmaasa · +91 96677 66779": the business number a chat came in on. */
+function numberLabel(c: Conversation) {
+  const a = c.whatsappAccount;
+  if (!a) return '';
+  return a.displayPhoneNumber ? `${a.displayName} · ${a.displayPhoneNumber}` : a.displayName;
+}
 
 function StatusIcon({ status }: { status: string }) {
   switch (status) {
@@ -265,6 +273,13 @@ export default function InboxPage() {
               <p className="text-xs text-muted-foreground truncate mt-0.5">
                 {messagePreview(c.messages[0])}
               </p>
+              {c.whatsappAccount && (
+                <p className="mt-1 text-[10px] text-muted-foreground truncate" title={`Received on ${numberLabel(c)}`}>
+                  <span className="inline-block bg-muted rounded px-1.5 py-0.5 max-w-full truncate align-bottom">
+                    To {numberLabel(c)}
+                  </span>
+                </p>
+              )}
             </button>
           ))
         )}
@@ -281,7 +296,10 @@ export default function InboxPage() {
             <div className="h-14 border-b flex items-center px-6 bg-background">
               <div>
                 <p className="font-semibold text-sm">{selected.contact.name ?? selected.contact.phone}</p>
-                <p className="text-xs text-muted-foreground">{selected.contact.phone}</p>
+                <p className="text-xs text-muted-foreground">
+                  {selected.contact.phone}
+                  {selected.whatsappAccount && <> · on your number {numberLabel(selected)}</>}
+                </p>
               </div>
               <div className={`ml-auto text-xs px-2 py-0.5 rounded-full ${
                 sessionOpen ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'

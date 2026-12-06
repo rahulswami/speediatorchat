@@ -31,6 +31,7 @@ export class ConversationsService {
         orderBy: { lastMessageAt: 'desc' },
         include: {
           contact: { select: { id: true, phone: true, name: true, avatarUrl: true } },
+          whatsappAccount: { select: { id: true, displayName: true, displayPhoneNumber: true } },
           messages: {
             orderBy: { createdAt: 'desc' },
             take: 1,
