@@ -1,9 +1,19 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { WhatsappAccountsService } from '../whatsapp-accounts/whatsapp-accounts.service';
-import { whatsAppClient } from '@speediator/whatsapp';
+import { whatsAppClient, WhatsAppApiError, type MediaKind } from '@speediator/whatsapp';
 import { rethrowMetaError } from '../common/meta-error';
 import { MessageDirection, MessageStatus } from '@speediator/prisma';
+
+const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'document', 'sticker']);
+
+export interface OutboundMedia {
+  kind: MediaKind;
+  mediaId: string;
+  mimeType: string;
+  caption?: string;
+  fileName?: string;
+}
 
 const OPT_OUT_KEYWORDS = /^(stop|unsubscribe|opt\s*out)$/i;
 
@@ -26,18 +36,11 @@ export class MessagesService {
     });
   }
 
-  async sendText(
-    organizationId: string,
-    conversationId: string,
-    body: string,
-    userId: string,
-  ) {
+  /** A conversation that may get a free-form reply: connected number, open window, not opted out. */
+  private async replyableConversation(organizationId: string, conversationId: string) {
     const conversation = await this.prisma.conversation.findFirst({
       where: { id: conversationId, organizationId },
-      include: {
-        contact: true,
-        whatsappAccount: true,
-      },
+      include: { contact: true, whatsappAccount: true },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
 
@@ -51,20 +54,37 @@ export class MessagesService {
 
     // Enforce 24-hour session window
     if (!conversation.sessionExpiresAt || conversation.sessionExpiresAt < new Date()) {
-      throw new BadRequestException(
-        'Session window closed. Only template messages can be sent.',
-      );
+      throw new BadRequestException('Session window closed. Only template messages can be sent.');
     }
 
     if (conversation.contact.optedOut) {
       throw new BadRequestException('Contact has opted out');
     }
 
-    const accessToken = await this.waAccountsService.getDecryptedToken(
-      organizationId,
-      conversation.whatsappAccountId,
-    );
+    const accessToken = await this.waAccountsService.getDecryptedToken(organizationId, conversation.whatsappAccountId);
+    return { conversation, accessToken };
+  }
 
+  private async recordOutbound(organizationId: string, conversationId: string, type: string, content: object, metaMessageId?: string) {
+    const sentAt = new Date();
+    const message = await this.prisma.message.create({
+      data: {
+        conversationId,
+        organizationId,
+        direction: MessageDirection.OUTBOUND,
+        type,
+        content,
+        metaMessageId,
+        status: MessageStatus.SENT,
+        sentAt,
+      },
+    });
+    await this.prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: sentAt } });
+    return message;
+  }
+
+  async sendText(organizationId: string, conversationId: string, body: string, _userId: string) {
+    const { conversation, accessToken } = await this.replyableConversation(organizationId, conversationId);
     const result = await whatsAppClient
       .sendText({
         phoneNumberId: conversation.whatsappAccount.phoneNumberId,
@@ -73,28 +93,60 @@ export class MessagesService {
         body,
       })
       .catch(rethrowMetaError('WhatsApp rejected the message'));
+    return this.recordOutbound(organizationId, conversationId, 'text', { body }, result.messages?.[0]?.id);
+  }
 
-    const metaMessageId = result.messages?.[0]?.id;
+  /** Sends a file uploaded to this conversation's number (see POST whatsapp-accounts/:id/media). */
+  async sendMedia(organizationId: string, conversationId: string, media: OutboundMedia) {
+    const { conversation, accessToken } = await this.replyableConversation(organizationId, conversationId);
+    const result = await whatsAppClient
+      .sendMedia({
+        phoneNumberId: conversation.whatsappAccount.phoneNumberId,
+        accessToken,
+        to: conversation.contact.phone,
+        kind: media.kind,
+        mediaId: media.mediaId,
+        caption: media.caption,
+        fileName: media.fileName,
+      })
+      .catch(rethrowMetaError('WhatsApp rejected the file'));
+    // Same shape Meta uses for inbound media, so the inbox shows both the same way.
+    const content = {
+      id: media.mediaId,
+      mime_type: media.mimeType,
+      ...(media.caption ? { caption: media.caption } : {}),
+      ...(media.fileName ? { filename: media.fileName } : {}),
+    };
+    return this.recordOutbound(organizationId, conversationId, media.kind, content, result.messages?.[0]?.id);
+  }
 
-    const message = await this.prisma.message.create({
-      data: {
-        conversationId,
-        organizationId,
-        direction: MessageDirection.OUTBOUND,
-        type: 'text',
-        content: { body },
-        metaMessageId,
-        status: MessageStatus.SENT,
-        sentAt: new Date(),
-      },
+  /** Streams a message's image, video, audio or document from Meta, for this organization only. */
+  async openMedia(organizationId: string, conversationId: string, messageId: string) {
+    const message = await this.prisma.message.findFirst({
+      where: { id: messageId, conversationId, organizationId },
+      include: { conversation: { include: { whatsappAccount: { select: { id: true, phoneNumberId: true } } } } },
     });
+    if (!message) throw new NotFoundException('Message not found');
+    const content = (message.content ?? {}) as { id?: unknown; mime_type?: unknown; filename?: unknown };
+    if (!MEDIA_TYPES.has(message.type) || typeof content.id !== 'string') {
+      throw new NotFoundException('This message has no file');
+    }
 
-    await this.prisma.conversation.update({
-      where: { id: conversationId },
-      data: { lastMessageAt: new Date() },
-    });
-
-    return message;
+    const accessToken = await this.waAccountsService.getDecryptedToken(organizationId, message.conversation.whatsappAccount.id);
+    const media = await whatsAppClient
+      .downloadMedia({ mediaId: content.id, accessToken })
+      .catch((err) => {
+        if (err instanceof WhatsAppApiError && (err.status === 404 || err.status === 400)) {
+          throw new NotFoundException('WhatsApp no longer has this file. Received files are kept for 7 days.');
+        }
+        throw err;
+      })
+      .catch(rethrowMetaError('Could not get the file from WhatsApp'));
+    return {
+      ...media,
+      mimeType: typeof content.mime_type === 'string' && content.mime_type ? content.mime_type.split(';')[0] : media.mimeType,
+      fileName: typeof content.filename === 'string' ? content.filename : undefined,
+    };
   }
 
   /**

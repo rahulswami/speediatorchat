@@ -1,7 +1,17 @@
 'use client';
 
 import { useEffect, useState, useRef } from 'react';
-import { Send, CheckCheck, Sparkles } from 'lucide-react';
+import { Send, Check, CheckCheck, Clock, AlertCircle, Sparkles, Paperclip, X, Loader2 } from 'lucide-react';
+import { uploadFile } from '@/lib/upload';
+import {
+  MessageContent,
+  messagePreview,
+  dayLabel,
+  timeOf,
+  fullTimestamp,
+  listTimestamp,
+  type InboxMessage,
+} from './message-content';
 
 interface Conversation {
   id: string;
@@ -10,7 +20,7 @@ interface Conversation {
   sessionExpiresAt: string | null;
   whatsappAccountId: string;
   contact: { id: string; phone: string; name: string | null };
-  messages: Array<{ id: string; type?: string; content: { body?: string; templateName?: string }; direction: string }>;
+  messages: Array<{ id: string; type?: string; content: InboxMessage['content']; direction: string }>;
 }
 
 interface Template {
@@ -34,38 +44,37 @@ async function errorFrom(res: Response, fallback: string) {
   return typeof first === 'string' ? first : fallback;
 }
 
-interface Message {
-  id: string;
-  direction: 'INBOUND' | 'OUTBOUND';
-  type: string;
-  content: { body?: string; caption?: string; templateName?: string; [key: string]: unknown };
-  status: string;
-  source?: 'PLATFORM' | 'BUSINESS_APP' | 'HISTORY';
-  createdAt: string;
-}
+type Message = InboxMessage;
 
-function messageText(msg: Message): string {
-  if (msg.type === 'revoked') return 'This message was deleted';
-  if (msg.type === 'media_placeholder') return '[Media from the WhatsApp Business app]';
-  if (msg.type === 'template') return `Template: ${msg.content?.templateName ?? 'message'}`;
-  return msg.content?.body ?? msg.content?.caption ?? `[${msg.type}]`;
+// What the inbox can send, with Meta's limits for each.
+const ATTACH_TYPES: Record<string, { kind: 'image' | 'video' | 'document'; maxMb: number }> = {
+  'image/jpeg': { kind: 'image', maxMb: 5 },
+  'image/png': { kind: 'image', maxMb: 5 },
+  'video/mp4': { kind: 'video', maxMb: 16 },
+  'application/pdf': { kind: 'document', maxMb: 16 },
+};
+
+function StatusIcon({ status }: { status: string }) {
+  switch (status) {
+    case 'PENDING':
+      return <Clock className="w-3 h-3" aria-label="Sending" />;
+    case 'SENT':
+      return <Check className="w-3 h-3" aria-label="Sent" />;
+    case 'DELIVERED':
+      return <CheckCheck className="w-3 h-3" aria-label="Delivered" />;
+    case 'READ':
+      return <CheckCheck className="w-3 h-3 text-sky-300" aria-label="Read" />;
+    case 'FAILED':
+      return <AlertCircle className="w-3 h-3 text-red-300" aria-label="Failed" />;
+    default:
+      return null;
+  }
 }
 
 const SOURCE_LABEL: Record<string, string> = {
   BUSINESS_APP: 'Sent from WhatsApp Business app',
   HISTORY: 'Imported from WhatsApp Business app',
 };
-
-// Simple date formatter without dependency
-function timeAgo(date: string | null) {
-  if (!date) return '';
-  const diff = Date.now() - new Date(date).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-}
 
 export default function InboxPage() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -78,6 +87,8 @@ export default function InboxPage() {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateId, setTemplateId] = useState('');
   const [loadError, setLoadError] = useState('');
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   async function loadConversations() {
@@ -113,26 +124,66 @@ export default function InboxPage() {
     if (!selectedId) return;
     setSendError('');
     setTemplateId('');
+    setAttachment(null);
+    setMessages([]);
     loadMessages(selectedId);
     const interval = setInterval(() => loadMessages(selectedId), 5000);
     return () => clearInterval(interval);
   }, [selectedId]);
 
+  // Only scroll when a message arrives, not on every 5-second refresh.
+  const lastMessageId = messages[messages.length - 1]?.id;
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [lastMessageId]);
+
+  function pickAttachment(file: File | undefined) {
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (!file) return;
+    const type = ATTACH_TYPES[file.type];
+    if (!type) return setSendError('Attach a JPG or PNG image, an MP4 video or a PDF.');
+    if (file.size > type.maxMb * 1024 * 1024) return setSendError(`That file is too large. The limit is ${type.maxMb} MB.`);
+    setSendError('');
+    setAttachment(file);
+  }
+
+  async function sendAttachment(conversation: Conversation, file: File, caption: string) {
+    const uploaded = await uploadFile<{ id: string; fileName: string }>(
+      `/api/whatsapp/accounts/${conversation.whatsappAccountId}/media`,
+      file,
+    );
+    const kind = ATTACH_TYPES[file.type].kind;
+    const res = await fetch(`/api/conversations/${conversation.id}/messages/media`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind,
+        mediaId: uploaded.id,
+        mimeType: file.type,
+        caption: caption || undefined,
+        fileName: kind === 'document' ? file.name : undefined,
+      }),
+    });
+    if (!res.ok) throw new Error(await errorFrom(res, 'File not sent'));
+  }
 
   async function sendReply(e: React.FormEvent) {
     e.preventDefault();
-    if (!selected || !reply.trim()) return;
+    if (!selected || (!reply.trim() && !attachment)) return;
     setSending(true);
     try {
-      const res = await fetch(`/api/conversations/${selected.id}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: reply }),
-      });
-      if (!res.ok) throw new Error(await errorFrom(res, 'Message not sent'));
+      if (attachment) {
+        // The typed text goes with the file as its caption.
+        await sendAttachment(selected, attachment, reply.trim());
+        setAttachment(null);
+      } else {
+        const res = await fetch(`/api/conversations/${selected.id}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ body: reply }),
+        });
+        if (!res.ok) throw new Error(await errorFrom(res, 'Message not sent'));
+      }
       setReply('');
       setSendError('');
       await loadMessages(selected.id);
@@ -207,11 +258,12 @@ export default function InboxPage() {
                 <span className="font-medium text-sm truncate">
                   {c.contact.name ?? c.contact.phone}
                 </span>
-                <span className="text-xs text-muted-foreground">{timeAgo(c.lastMessageAt)}</span>
+                <span className="text-xs text-muted-foreground shrink-0 ml-2" title={c.lastMessageAt ? fullTimestamp(new Date(c.lastMessageAt)) : undefined}>
+                  {listTimestamp(c.lastMessageAt)}
+                </span>
               </div>
               <p className="text-xs text-muted-foreground truncate mt-0.5">
-                {c.messages[0]?.content?.body ??
-                  (c.messages[0]?.content?.templateName ? `Template: ${c.messages[0].content.templateName}` : '—')}
+                {messagePreview(c.messages[0])}
               </p>
             </button>
           ))
@@ -235,38 +287,49 @@ export default function InboxPage() {
                 sessionOpen ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'
               }`}>
                 {sessionOpen
-                  ? `Reply window open until ${new Date(selected.sessionExpiresAt!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  ? `Reply window open until ${dayLabel(new Date(selected.sessionExpiresAt!))}, ${timeOf(new Date(selected.sessionExpiresAt!))}`
                   : 'Reply window closed: send a template'}
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-6 space-y-3">
-              {messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`flex ${msg.direction === 'OUTBOUND' ? 'justify-end' : 'justify-start'}`}
-                >
-                  <div className={`max-w-xs flex flex-col ${msg.direction === 'OUTBOUND' ? 'items-end' : 'items-start'}`}>
-                    <div
-                      className={`px-3 py-2 rounded-lg text-sm ${
-                        msg.direction === 'OUTBOUND'
-                          ? 'bg-primary text-primary-foreground'
-                          : 'bg-muted'
-                      } ${msg.type === 'revoked' || msg.type === 'media_placeholder' ? 'italic opacity-80' : ''}`}
-                    >
-                      {messageText(msg)}
-                      {msg.direction === 'OUTBOUND' && (
-                        <span className="ml-2 opacity-70">
-                          <CheckCheck className="w-3 h-3 inline" />
-                        </span>
-                      )}
-                    </div>
-                    {msg.source && SOURCE_LABEL[msg.source] && (
-                      <span className="text-[10px] text-muted-foreground mt-0.5">{SOURCE_LABEL[msg.source]}</span>
+              {messages.map((msg, i) => {
+                const at = new Date(msg.createdAt);
+                const day = dayLabel(at);
+                const newDay = i === 0 || dayLabel(new Date(messages[i - 1].createdAt)) !== day;
+                const outbound = msg.direction === 'OUTBOUND';
+                const media = ['image', 'video', 'sticker', 'document', 'audio'].includes(msg.type);
+                return (
+                  <div key={msg.id}>
+                    {newDay && (
+                      <div className="flex justify-center my-3">
+                        <span className="text-[11px] bg-muted text-muted-foreground rounded-full px-3 py-0.5">{day}</span>
+                      </div>
                     )}
+                    <div className={`flex ${outbound ? 'justify-end' : 'justify-start'}`}>
+                      <div className={`${media ? 'max-w-sm' : 'max-w-md'} flex flex-col ${outbound ? 'items-end' : 'items-start'}`}>
+                        <div
+                          className={`rounded-lg text-sm ${media ? 'p-1.5' : 'px-3 py-2'} ${
+                            outbound ? 'bg-primary text-primary-foreground' : 'bg-muted'
+                          } ${msg.type === 'revoked' || msg.type === 'media_placeholder' ? 'italic opacity-80' : ''}`}
+                        >
+                          <MessageContent msg={msg} conversationId={selected.id} />
+                          <div
+                            className={`flex items-center justify-end gap-1 mt-1 text-[10px] ${media ? 'px-1.5' : ''} ${outbound ? 'opacity-80' : 'text-muted-foreground'}`}
+                            title={fullTimestamp(at)}
+                          >
+                            {timeOf(at)}
+                            {outbound && <StatusIcon status={msg.status} />}
+                          </div>
+                        </div>
+                        {msg.source && SOURCE_LABEL[msg.source] && (
+                          <span className="text-[10px] text-muted-foreground mt-0.5">{SOURCE_LABEL[msg.source]}</span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
               <div ref={bottomRef} />
             </div>
 
@@ -274,11 +337,40 @@ export default function InboxPage() {
               <p className="px-4 pt-2 text-xs text-destructive border-t bg-background">{sendError}</p>
             )}
             {sessionOpen ? (
-              <form onSubmit={sendReply} className={`${sendError ? '' : 'border-t'} bg-background px-4 py-3 flex gap-2`}>
+              <form onSubmit={sendReply} className={`${sendError ? '' : 'border-t'} bg-background px-4 py-3`}>
+                {attachment && (
+                  <div className="flex items-center gap-2 mb-2 text-xs border rounded-md px-2 py-1.5 w-fit max-w-full bg-muted/40">
+                    <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{attachment.name}</span>
+                    <span className="text-muted-foreground shrink-0">{(attachment.size / 1024 / 1024).toFixed(1)} MB</span>
+                    <button type="button" aria-label="Remove attachment" onClick={() => setAttachment(null)} disabled={sending}>
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                <div className="flex gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="sr-only"
+                  accept={Object.keys(ATTACH_TYPES).join(',')}
+                  onChange={(e) => pickAttachment(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={sending}
+                  title="Attach a photo, video or PDF"
+                  aria-label="Attach a photo, video or PDF"
+                  className="border rounded-md px-2 py-2 hover:bg-muted transition-colors disabled:opacity-50"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
                 <input
                   value={reply}
                   onChange={(e) => setReply(e.target.value)}
-                  placeholder="Type a message…"
+                  placeholder={attachment ? 'Add a caption (optional)…' : 'Type a message…'}
+                  maxLength={attachment ? 1024 : 4096}
                   disabled={sending}
                   className="flex-1 border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-50"
                 />
@@ -293,11 +385,12 @@ export default function InboxPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={!reply.trim() || sending}
+                  disabled={(!reply.trim() && !attachment) || sending}
                   className="bg-primary text-primary-foreground px-3 py-2 rounded-md disabled:opacity-50"
                 >
-                  <Send className="w-4 h-4" />
+                  {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                 </button>
+                </div>
               </form>
             ) : (
               <form onSubmit={sendTemplate} className={`${sendError ? '' : 'border-t'} bg-background px-4 py-3 space-y-2`}>

@@ -7,11 +7,16 @@ import {
   PhoneNumberDetails,
   SmbAppDataSyncType,
   UploadFileParams,
+  SendMediaMessageParams,
+  DownloadedMedia,
 } from './types';
 
 const DEFAULT_API_VERSION = 'v20.0';
 const BASE_URL = 'https://graph.facebook.com';
 const PHONE_NUMBER_FIELDS = 'id,display_phone_number,verified_name,is_on_biz_app,platform_type';
+
+// Meta serves media downloads from lookaside.fbsbx.com; allow its sibling CDNs too.
+const META_MEDIA_HOSTS = ['fbsbx.com', 'facebook.com', 'fbcdn.net', 'whatsapp.net'];
 
 const MAX_RETRIES = 5;
 const MAX_TEMPLATE_PAGES = 50;
@@ -196,6 +201,58 @@ export class WhatsAppClient {
     const { id } = (await res.json()) as { id?: string };
     if (!id) throw new WhatsAppApiError(502, { error: { message: 'Meta did not return a media id' } });
     return id;
+  }
+
+  /** Sends an image, video or document uploaded earlier with uploadMedia. */
+  async sendMedia(params: SendMediaMessageParams): Promise<WhatsAppApiResponse> {
+    const { phoneNumberId, accessToken, to, kind, mediaId, caption, fileName } = params;
+    const media = {
+      id: mediaId,
+      ...(caption ? { caption } : {}),
+      ...(kind === 'document' && fileName ? { filename: fileName } : {}),
+    };
+    const res = await fetchWithRetry(`${this.baseUrl}/${phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to, type: kind, [kind]: media }),
+    });
+    return res.json();
+  }
+
+  /**
+   * Opens a media file for reading. Meta's download URL lasts 5 minutes, so it is looked up
+   * fresh each time. Webhook media ids expire after 7 days, uploaded ones after 30.
+   */
+  async downloadMedia(params: { mediaId: string; accessToken: string; phoneNumberId?: string }): Promise<DownloadedMedia> {
+    const { mediaId, accessToken, phoneNumberId } = params;
+    const query = phoneNumberId ? `?phone_number_id=${encodeURIComponent(phoneNumberId)}` : '';
+    const info = (await (
+      await fetchWithRetry(`${this.baseUrl}/${encodeURIComponent(mediaId)}${query}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+    ).json()) as { url?: string; mime_type?: string; file_size?: number };
+
+    // The token goes along with the download, so only ever send it to Meta's own hosts.
+    let url: URL;
+    try {
+      url = new URL(info.url ?? '');
+    } catch {
+      throw new WhatsAppApiError(502, { error: { message: 'Meta did not return a media URL' } });
+    }
+    if (url.protocol !== 'https:' || !META_MEDIA_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith(`.${h}`))) {
+      throw new WhatsAppApiError(502, { error: { message: 'Meta returned a media URL on an unexpected host' } });
+    }
+
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (!res.ok || !res.body) {
+      throw new WhatsAppApiError(res.status === 404 ? 404 : 502, { error: { message: 'Meta could not provide the file' } });
+    }
+    const size = Number(res.headers.get('content-length') ?? info.file_size);
+    return {
+      body: res.body,
+      mimeType: info.mime_type ?? res.headers.get('content-type') ?? 'application/octet-stream',
+      size: Number.isFinite(size) && size > 0 ? size : undefined,
+    };
   }
 
   /** Reads every page: Meta returns templates a page at a time (25 by default). */

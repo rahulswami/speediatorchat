@@ -67,3 +67,22 @@ export interface UploadFileParams {
   fileType: string;
   bytes: Uint8Array<ArrayBuffer>;
 }
+
+export type MediaKind = 'image' | 'video' | 'document';
+
+export interface SendMediaMessageParams {
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
+  kind: MediaKind;
+  mediaId: string;
+  caption?: string;
+  /** Shown to the customer for documents. */
+  fileName?: string;
+}
+
+export interface DownloadedMedia {
+  body: ReadableStream<Uint8Array>;
+  mimeType: string;
+  size?: number;
+}

@@ -20,4 +20,7 @@ export type {
   PhoneNumberDetails,
   SmbAppDataSyncType,
   UploadFileParams,
+  MediaKind,
+  SendMediaMessageParams,
+  DownloadedMedia,
 } from './types';
