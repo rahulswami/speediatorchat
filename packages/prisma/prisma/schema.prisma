@@ -230,32 +230,34 @@ model WhatsappAccount {
   verifyToken    String  @unique @default(uuid())
   verified       Boolean @default(false)
 
-  connectionMethod        WhatsappConnectionMethod @default(MANUAL)
-  status                  WhatsappAccountStatus    @default(CONNECTED)
-  businessId              String?
-  displayPhoneNumber      String?
+  connectionMethod         WhatsappConnectionMethod @default(MANUAL)
+  status                   WhatsappAccountStatus    @default(CONNECTED)
+  businessId               String?
+  displayPhoneNumber       String?
   // Number is also used on the WhatsApp Business app (coexistence onboarding).
-  isOnBizApp              Boolean                  @default(false)
+  isOnBizApp               Boolean                  @default(false)
   // Two-step verification PIN we set when registering the number; needed to re-register.
-  encryptedPin            String?
-  pinIv                   String?
-  pinAuthTag              String?
-  webhooksSubscribedAt    DateTime?
-  registeredAt            DateTime?
-  contactsSyncRequestedAt DateTime?
-  historySyncRequestedAt  DateTime?
-  historySyncProgress     Int?
+  encryptedPin             String?
+  pinIv                    String?
+  pinAuthTag               String?
+  webhooksSubscribedAt     DateTime?
+  registeredAt             DateTime?
+  contactsSyncRequestedAt  DateTime?
+  historySyncRequestedAt   DateTime?
+  historySyncProgress      Int?
   // The business turned off history sharing in the WhatsApp Business app.
-  historySyncDeclinedAt   DateTime?
-  lastSetupError          String?
-  disconnectedAt          DateTime?
+  historySyncDeclinedAt    DateTime?
+  lastSetupError           String?
+  disconnectedAt           DateTime?
   // The business's own Meta app, when its webhooks come from that app instead of ours (until
   // our app has Advanced access, Meta only sends a WABA's messages to apps its owner owns).
   // A webhook signed with this secret is accepted only for numbers that use this app.
-  webhookAppId            String?
-  webhookAppSecret        String?
-  webhookAppSecretIv      String?
-  webhookAppSecretTag     String?
+  webhookAppId             String?
+  webhookAppSecret         String?
+  webhookAppSecretIv       String?
+  webhookAppSecretTag      String?
+  // That app's WhatsApp Embedded Signup configuration, to reconnect the number through it.
+  webhookAppSignupConfigId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

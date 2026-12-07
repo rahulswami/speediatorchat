@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Copy, Check, KeyRound } from 'lucide-react';
+import { OwnAppReconnect } from './own-app-reconnect';
 
 interface Props {
   accountId: string;
@@ -11,6 +12,7 @@ interface Props {
 interface Settings {
   appId: string | null;
   verifyToken: string;
+  signupConfigId: string | null;
 }
 
 const field = 'w-full border rounded-md px-3 py-2 text-sm bg-background font-mono';
@@ -82,7 +84,7 @@ export function WebhookAppSettings({ accountId, onChanged }: Props) {
         const msg = typeof data.message === 'string' ? data.message : Object.values(data).flat().find((v) => typeof v === 'string');
         throw new Error((msg as string) ?? 'Could not save the app');
       }
-      setSettings((s) => (s ? { ...s, appId: data.appId } : s));
+      setSettings((s) => (s ? { ...s, appId: data.appId, signupConfigId: data.appId === s.appId ? s.signupConfigId : null } : s));
       setNote(`Saved. Meta confirmed the app${data.appName ? ` "${data.appName}"` : ''}.`);
       setAppId('');
       setAppSecret('');
@@ -100,7 +102,7 @@ export function WebhookAppSettings({ accountId, onChanged }: Props) {
     setError('');
     const res = await fetch(`/api/whatsapp/accounts/${accountId}/webhook-app`, { method: 'DELETE' });
     if (!res.ok) return setError('Could not remove the app');
-    setSettings((s) => (s ? { ...s, appId: null } : s));
+    setSettings((s) => (s ? { ...s, appId: null, signupConfigId: null } : s));
     setEditing(true);
     setNote('');
     onChanged();
@@ -162,6 +164,16 @@ export function WebhookAppSettings({ accountId, onChanged }: Props) {
       )}
       {note && <p className="text-xs text-green-700">{note}</p>}
       {error && <p className="text-xs text-destructive">{error}</p>}
+
+      {settings.appId && !editing && (
+        <OwnAppReconnect
+          accountId={accountId}
+          appId={settings.appId}
+          signupConfigId={settings.signupConfigId}
+          onSaved={(signupConfigId) => setSettings((s) => (s ? { ...s, signupConfigId } : s))}
+          onReconnected={onChanged}
+        />
+      )}
     </div>
   );
 }

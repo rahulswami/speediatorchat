@@ -113,6 +113,10 @@ export async function runEmbeddedSignup(fb: FbSdk, config: EmbeddedSignupConfig)
   let session: Omit<SignupResult, 'code'> | null = null;
   let failure: Error | null = null;
 
+  // The page can open signup as our app or as a business's own app, so pick the app every time.
+  // FB.init is synchronous, so this still runs within the click.
+  fb.init({ appId: config.appId!, autoLogAppEvents: true, xfbml: false, version: config.graphApiVersion });
+
   const onMessage = (event: MessageEvent) => {
     if (!isFacebookOrigin(event.origin)) return;
     let data: { type?: string; event?: string; data?: SessionData };

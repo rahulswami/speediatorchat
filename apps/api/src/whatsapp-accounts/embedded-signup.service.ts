@@ -163,6 +163,81 @@ export class EmbeddedSignupService {
     return this.runSetup(organizationId, account.id, accessToken);
   }
 
+  /**
+   * What the browser needs to open Embedded Signup as the business's own app instead of ours:
+   * the app ID and configuration ID are public. The secret stays here for the code exchange.
+   */
+  async ownAppConfig(organizationId: string, id: string) {
+    const account = await this.prisma.whatsappAccount.findFirst({
+      where: { id, organizationId },
+      select: { webhookAppId: true, webhookAppSecret: true, webhookAppSignupConfigId: true },
+    });
+    if (!account) throw new NotFoundException('Account not found');
+    return {
+      enabled: !!(account.webhookAppId && account.webhookAppSecret && account.webhookAppSignupConfigId),
+      appId: account.webhookAppId,
+      configId: account.webhookAppSignupConfigId,
+      graphApiVersion: this.config.get<string>('WHATSAPP_API_VERSION'),
+    };
+  }
+
+  /**
+   * Replaces a number's access token with one from the business's own app, got through that
+   * app's Embedded Signup. Only the same number may be picked: this never moves or adds numbers.
+   */
+  async reconnectWithOwnApp(
+    organizationId: string,
+    id: string,
+    input: { code: string; wabaId: string; phoneNumberId?: string },
+  ) {
+    const account = await this.prisma.whatsappAccount.findFirst({ where: { id, organizationId } });
+    if (!account) throw new NotFoundException('Account not found');
+    if (!account.webhookAppId || !account.webhookAppSecret || !account.webhookAppSignupConfigId) {
+      throw new BadRequestException("Save the business's app and its Embedded Signup configuration ID first");
+    }
+    const appSecret = decryptToken(
+      { encryptedToken: account.webhookAppSecret, iv: account.webhookAppSecretIv!, authTag: account.webhookAppSecretTag! },
+      this.encKey,
+    );
+
+    let accessToken: string;
+    try {
+      accessToken = await this.meta.exchangeCodeForToken({ code: input.code, appId: account.webhookAppId, appSecret });
+    } catch (err) {
+      this.logger.warn(`Own-app Embedded Signup code exchange failed for account ${id}: ${describeMetaError(err)}`);
+      throw new BadRequestException(
+        "Facebook did not accept the sign-up for the business's app. Check the App secret is current, then connect again within 5 minutes.",
+      );
+    }
+
+    const phone = await this.resolvePhoneNumber(input.wabaId, input.phoneNumberId, accessToken);
+    if (phone.id !== account.phoneNumberId) {
+      throw new BadRequestException(
+        `You picked a different number in the Facebook window. Pick ${account.displayPhoneNumber ?? account.displayName} to reconnect it.`,
+      );
+    }
+
+    const token = encryptToken(accessToken, this.encKey);
+    await this.prisma.whatsappAccount.update({
+      where: { id },
+      data: {
+        wabaId: input.wabaId,
+        encryptedToken: token.encryptedToken,
+        iv: token.iv,
+        authTag: token.authTag,
+        connectionMethod: 'EMBEDDED_SIGNUP',
+        status: 'SETUP_INCOMPLETE',
+        lastSetupError: null,
+        disconnectedAt: null,
+        // Subscribe again, now as the business's app, with the new token.
+        webhooksSubscribedAt: null,
+        ...(phone.platform_type === 'CLOUD_API' && !account.registeredAt ? { registeredAt: new Date() } : {}),
+      },
+    });
+    this.logger.log(`Account ${id} reconnected through its own Meta app ${account.webhookAppId}`);
+    return this.runSetup(organizationId, id, accessToken);
+  }
+
   async retrySetup(organizationId: string, id: string) {
     const account = await this.prisma.whatsappAccount.findFirst({ where: { id, organizationId } });
     if (!account) throw new NotFoundException('Account not found');

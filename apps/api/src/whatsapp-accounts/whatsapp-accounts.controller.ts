@@ -43,6 +43,14 @@ const WebhookAppSchema = z.object({
   appSecret: z.string().trim().regex(/^[a-f0-9]{32}$/i, 'App secret: the 32-character value from App settings → Basic'),
 });
 
+const SignupConfigSchema = z.object({ configId: metaId.nullable() });
+
+const OwnAppSignupSchema = z.object({
+  code: z.string().min(1).max(2048),
+  wabaId: metaId,
+  phoneNumberId: metaId.optional(),
+});
+
 @UseGuards(JwtAuthGuard)
 @Controller('whatsapp-accounts')
 export class WhatsappAccountsController {
@@ -72,6 +80,31 @@ export class WhatsappAccountsController {
     @Body(new ZodValidationPipe(WebhookAppSchema)) body: z.infer<typeof WebhookAppSchema>,
   ) {
     return this.webhookApp.set(user.orgId, id, body);
+  }
+
+  @Put(':id/webhook-app/signup-config')
+  async setSignupConfig(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(SignupConfigSchema)) body: z.infer<typeof SignupConfigSchema>,
+  ) {
+    return this.webhookApp.setSignupConfig(user.orgId, id, body.configId);
+  }
+
+  /** Opens Embedded Signup as the business's own app, to replace this number's token. */
+  @Get(':id/own-app-signup')
+  async ownAppSignupConfig(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.embeddedSignup.ownAppConfig(user.orgId, id);
+  }
+
+  @Post(':id/own-app-signup')
+  @HttpCode(200)
+  async reconnectWithOwnApp(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(OwnAppSignupSchema)) body: z.infer<typeof OwnAppSignupSchema>,
+  ) {
+    return this.embeddedSignup.reconnectWithOwnApp(user.orgId, id, body);
   }
 
   @Delete(':id/webhook-app')

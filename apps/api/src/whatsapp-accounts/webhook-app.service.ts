@@ -22,16 +22,24 @@ export class WebhookAppService {
   async get(organizationId: string, id: string) {
     const account = await this.prisma.whatsappAccount.findFirst({
       where: { id, organizationId },
-      select: { webhookAppId: true, verifyToken: true },
+      select: { webhookAppId: true, verifyToken: true, webhookAppSignupConfigId: true },
     });
     if (!account) throw new NotFoundException('Account not found');
     // This number's own verify token, so a business never needs our platform-wide one.
-    return { appId: account.webhookAppId, verifyToken: account.verifyToken };
+    return {
+      appId: account.webhookAppId,
+      verifyToken: account.verifyToken,
+      signupConfigId: account.webhookAppSignupConfigId,
+    };
   }
 
   async set(organizationId: string, id: string, input: { appId: string; appSecret: string }) {
-    const account = await this.prisma.whatsappAccount.findFirst({ where: { id, organizationId }, select: { id: true } });
-    if (!account) throw new NotFoundException('Account not found');
+    const current = await this.prisma.whatsappAccount.findFirst({
+      where: { id, organizationId },
+      select: { id: true, webhookAppId: true },
+    });
+    if (!current) throw new NotFoundException('Account not found');
+    const account = current;
 
     let app: { id: string; name?: string };
     try {
@@ -51,6 +59,8 @@ export class WebhookAppService {
         webhookAppSecret: enc.encryptedToken,
         webhookAppSecretIv: enc.iv,
         webhookAppSecretTag: enc.authTag,
+        // A configuration belongs to one app.
+        ...(app.id !== current.webhookAppId ? { webhookAppSignupConfigId: null } : {}),
       },
     });
     return { configured: true, appId: app.id, appName: app.name ?? null };
@@ -61,7 +71,30 @@ export class WebhookAppService {
     if (!account) throw new NotFoundException('Account not found');
     await this.prisma.whatsappAccount.update({
       where: { id: account.id },
-      data: { webhookAppId: null, webhookAppSecret: null, webhookAppSecretIv: null, webhookAppSecretTag: null },
+      data: {
+        webhookAppId: null,
+        webhookAppSecret: null,
+        webhookAppSecretIv: null,
+        webhookAppSecretTag: null,
+        webhookAppSignupConfigId: null,
+      },
     });
+  }
+
+  /** The app's Embedded Signup configuration ID (public, like the app ID), or null to remove it. */
+  async setSignupConfig(organizationId: string, id: string, configId: string | null) {
+    const account = await this.prisma.whatsappAccount.findFirst({
+      where: { id, organizationId },
+      select: { id: true, webhookAppId: true },
+    });
+    if (!account) throw new NotFoundException('Account not found');
+    if (configId && !account.webhookAppId) {
+      throw new BadRequestException("Save the business's App ID and App secret first");
+    }
+    await this.prisma.whatsappAccount.update({
+      where: { id: account.id },
+      data: { webhookAppSignupConfigId: configId },
+    });
+    return { signupConfigId: configId };
   }
 }
