@@ -12,6 +12,7 @@ import { ConversationsService } from './conversations/conversations.service';
 import { WebhookEventsConsumer } from './consumers/webhook-events.consumer';
 import { CampaignFanOutConsumer, CAMPAIGN_FANOUT_QUEUE, CAMPAIGN_SEND_QUEUE } from './consumers/campaign-fanout.consumer';
 import { CampaignSendConsumer } from './consumers/campaign-send.consumer';
+import { CampaignSchedulerService } from './campaigns/campaign-scheduler.service';
 import { OutboundWebhookDeliveryConsumer, OUTBOUND_WEBHOOK_DELIVERY_QUEUE } from './consumers/outbound-webhook-delivery.consumer';
 import { WorkflowExecutionConsumer, WORKFLOW_EXECUTION_QUEUE } from './consumers/workflow-execution.consumer';
 
@@ -45,6 +46,7 @@ const WEBHOOK_QUEUE = 'webhook-events';
     WebhookEventsConsumer,
     CampaignFanOutConsumer,
     CampaignSendConsumer,
+    CampaignSchedulerService,
     OutboundWebhookDeliveryConsumer,
     WorkflowExecutionConsumer,
   ],

@@ -190,17 +190,42 @@ export class CampaignsService {
 
   async launch(organizationId: string, id: string) {
     const campaign = await this.get(organizationId, id);
-    if (!['DRAFT', 'PAUSED'].includes(campaign.status)) {
-      throw new BadRequestException('Campaign cannot be launched from its current status');
-    }
     // Campaigns made before variables could be set would fail for every recipient.
     assertVariablesComplete(campaign.template.components, parseTemplateVariables(campaign.variableMap));
-    await this.prisma.campaign.update({
-      where: { id },
+    // The status check is part of the write: the worker may be starting this same campaign
+    // because its scheduled time has come, and only one of the two may send it.
+    const { count } = await this.prisma.campaign.updateMany({
+      where: { id, organizationId, status: { in: ['DRAFT', 'SCHEDULED', 'PAUSED'] } },
       data: { status: CampaignStatus.RUNNING, startedAt: new Date() },
     });
+    if (!count) throw new BadRequestException('Campaign cannot be launched from its current status');
     await this.fanoutQueue.add('fanout', { campaignId: id, organizationId });
     return { status: 'running' };
+  }
+
+  /** Arms a campaign to start by itself. The worker starts it once `scheduledAt` has passed. */
+  async schedule(organizationId: string, id: string, at?: string) {
+    const campaign = await this.get(organizationId, id);
+    const scheduledAt = at ? new Date(at) : campaign.scheduledAt;
+    if (!scheduledAt) throw new BadRequestException('Choose a date and time first');
+    if (scheduledAt.getTime() <= Date.now()) throw new BadRequestException('Schedule time is in the past');
+    assertVariablesComplete(campaign.template.components, parseTemplateVariables(campaign.variableMap));
+    const { count } = await this.prisma.campaign.updateMany({
+      where: { id, organizationId, status: { in: ['DRAFT', 'SCHEDULED'] } },
+      data: { status: CampaignStatus.SCHEDULED, scheduledAt },
+    });
+    if (!count) throw new BadRequestException('Only a campaign that has not started can be scheduled');
+    return { status: 'scheduled', scheduledAt };
+  }
+
+  async unschedule(organizationId: string, id: string) {
+    await this.get(organizationId, id);
+    const { count } = await this.prisma.campaign.updateMany({
+      where: { id, organizationId, status: CampaignStatus.SCHEDULED },
+      data: { status: CampaignStatus.DRAFT },
+    });
+    if (!count) throw new BadRequestException('Campaign is not scheduled');
+    return { status: 'draft' };
   }
 
   async pause(organizationId: string, id: string) {

@@ -45,6 +45,12 @@ export class ApiKeysService {
     const apiKey = await this.prisma.apiKey.findUnique({ where: { keyHash } });
     if (!apiKey) throw new UnauthorizedException('Invalid API key');
     if (apiKey.expiresAt && apiKey.expiresAt < new Date()) throw new UnauthorizedException('API key expired');
+    // A key stops working when the person who made it leaves the organization.
+    const member = await this.prisma.organizationMember.findUnique({
+      where: { organizationId_userId: { organizationId: apiKey.organizationId, userId: apiKey.createdBy } },
+      select: { userId: true },
+    });
+    if (!member) throw new UnauthorizedException('Invalid API key');
     await this.prisma.apiKey.update({ where: { id: apiKey.id }, data: { lastUsedAt: new Date() } });
     return apiKey;
   }

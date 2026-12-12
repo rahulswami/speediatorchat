@@ -4,6 +4,7 @@ import { WhatsappAccountsService } from '../whatsapp-accounts/whatsapp-accounts.
 import { whatsAppClient, WhatsAppApiError, type MediaKind } from '@speediator/whatsapp';
 import { rethrowMetaError } from '../common/meta-error';
 import { MessageDirection, MessageStatus } from '@speediator/prisma';
+import { buildSendComponents, type TemplateVariables } from '@speediator/types';
 
 const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'document', 'sticker']);
 
@@ -13,6 +14,16 @@ export interface OutboundMedia {
   mimeType: string;
   caption?: string;
   fileName?: string;
+}
+
+const CONTACT_WITH_ATTRIBUTES = { include: { attributes: { select: { key: true, value: true } } } } as const;
+
+interface TemplateRecipient {
+  name: string | null;
+  phone: string;
+  optedIn: boolean;
+  optedOut: boolean;
+  attributes: Array<{ key: string; value: string }>;
 }
 
 const OPT_OUT_KEYWORDS = /^(stop|unsubscribe|opt\s*out)$/i;
@@ -33,6 +44,38 @@ export class MessagesService {
     return this.prisma.message.findMany({
       where: { conversationId },
       orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  /** The newest messages of a conversation, oldest first. */
+  async listLatest(organizationId: string, conversationId: string, limit: number) {
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id: conversationId, organizationId },
+      select: { id: true },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    const newestFirst = await this.prisma.message.findMany({
+      where: { conversationId, organizationId },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+    return newestFirst.reverse();
+  }
+
+  /** What customers sent since a given time, across every conversation, newest first. */
+  async listReceived(organizationId: string, opts: { since: Date; limit: number }) {
+    return this.prisma.message.findMany({
+      where: { organizationId, direction: MessageDirection.INBOUND, createdAt: { gte: opts.since } },
+      orderBy: { createdAt: 'desc' },
+      take: opts.limit,
+      include: {
+        conversation: {
+          select: {
+            contact: { select: { name: true, phone: true } },
+            whatsappAccount: { select: { displayName: true, displayPhoneNumber: true } },
+          },
+        },
+      },
     });
   }
 
@@ -153,57 +196,83 @@ export class MessagesService {
    * The only kind of message allowed once the 24-hour window has closed. Marketing
    * templates additionally need the contact's opt-in.
    */
-  async sendTemplate(organizationId: string, conversationId: string, templateId: string) {
+  async sendTemplate(organizationId: string, conversationId: string, templateId: string, variables?: TemplateVariables) {
     const conversation = await this.prisma.conversation.findFirst({
       where: { id: conversationId, organizationId },
-      include: { contact: true, whatsappAccount: true },
+      include: { contact: CONTACT_WITH_ATTRIBUTES, whatsappAccount: true },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
-    if (conversation.whatsappAccount.status !== 'CONNECTED') {
+    const { contact, whatsappAccount: account } = conversation;
+    const sent = await this.deliverTemplate(organizationId, contact, account, templateId, variables);
+    return this.recordOutbound(organizationId, conversationId, 'template', sent.content, sent.metaMessageId);
+  }
+
+  /** Sends to a contact who may not have a conversation yet, from the number the template belongs to. */
+  async sendTemplateToContact(organizationId: string, contactId: string, templateId: string, variables?: TemplateVariables) {
+    const [contact, template] = await Promise.all([
+      this.prisma.contact.findFirst({ where: { id: contactId, organizationId }, ...CONTACT_WITH_ATTRIBUTES }),
+      this.prisma.template.findFirst({ where: { id: templateId, organizationId }, include: { whatsappAccount: true } }),
+    ]);
+    if (!contact) throw new NotFoundException('Contact not found');
+    if (!template) throw new NotFoundException('Template not found');
+
+    const sent = await this.deliverTemplate(organizationId, contact, template.whatsappAccount, templateId, variables);
+
+    // Created only after WhatsApp accepts, so a failed send leaves no empty thread behind.
+    const key = { organizationId, contactId, whatsappAccountId: template.whatsappAccountId };
+    const conversation =
+      (await this.prisma.conversation.findFirst({
+        where: key,
+        orderBy: [{ status: 'asc' }, { lastMessageAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }],
+      })) ?? (await this.prisma.conversation.create({ data: { ...key, status: 'RESOLVED' } }));
+    return this.recordOutbound(organizationId, conversation.id, 'template', sent.content, sent.metaMessageId);
+  }
+
+  /** Every check a template send needs, then the send itself. */
+  private async deliverTemplate(
+    organizationId: string,
+    contact: TemplateRecipient,
+    account: { id: string; status: string; phoneNumberId: string },
+    templateId: string,
+    variables: TemplateVariables = { values: {} },
+  ) {
+    if (account.status !== 'CONNECTED') {
       throw new BadRequestException('This WhatsApp number is not connected. Check it on the Connect page.');
     }
 
     const template = await this.prisma.template.findFirst({ where: { id: templateId, organizationId } });
     if (!template) throw new NotFoundException('Template not found');
     if (template.status !== 'APPROVED') throw new BadRequestException('Only approved templates can be sent');
-    if (template.whatsappAccountId !== conversation.whatsappAccountId) {
+    if (template.whatsappAccountId !== account.id) {
       throw new BadRequestException('This template belongs to a different WhatsApp number');
     }
-    if (conversation.contact.optedOut) throw new BadRequestException('Contact has opted out');
-    if (template.category === 'MARKETING' && !conversation.contact.optedIn) {
+    if (contact.optedOut) throw new BadRequestException('Contact has opted out');
+    if (template.category === 'MARKETING' && !contact.optedIn) {
       throw new BadRequestException('Marketing templates can only be sent to contacts who opted in');
     }
 
-    const accessToken = await this.waAccountsService.getDecryptedToken(
-      organizationId,
-      conversation.whatsappAccountId,
-    );
+    const { components, missing } = buildSendComponents(template.components, variables, {
+      name: contact.name,
+      phone: contact.phone,
+      attributes: Object.fromEntries(contact.attributes.map((a) => [a.key, a.value])),
+    });
+    if (missing.length) throw new BadRequestException(`This template needs a value for: ${missing.join(', ')}`);
+
+    const accessToken = await this.waAccountsService.getDecryptedToken(organizationId, account.id);
     const result = await whatsAppClient
       .sendTemplate({
-        phoneNumberId: conversation.whatsappAccount.phoneNumberId,
+        phoneNumberId: account.phoneNumberId,
         accessToken,
-        to: conversation.contact.phone,
+        to: contact.phone,
         templateName: template.name,
         languageCode: template.language,
-        components: [],
+        components,
       })
       .catch(rethrowMetaError('WhatsApp rejected the message'));
-
-    const sentAt = new Date();
-    const message = await this.prisma.message.create({
-      data: {
-        conversationId,
-        organizationId,
-        direction: MessageDirection.OUTBOUND,
-        type: 'template',
-        content: { templateName: template.name, language: template.language },
-        metaMessageId: result.messages?.[0]?.id,
-        status: MessageStatus.SENT,
-        sentAt,
-      },
-    });
-    await this.prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: sentAt } });
-    return message;
+    return {
+      content: { templateName: template.name, language: template.language },
+      metaMessageId: result.messages?.[0]?.id,
+    };
   }
 
   async updateStatus(metaMessageId: string, status: MessageStatus, timestamps: {

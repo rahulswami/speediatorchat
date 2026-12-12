@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, Play, Pause } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Play, Pause } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 
 type Campaign = {
   id: string;
@@ -66,6 +68,13 @@ function when(date: string | null) {
   return date ? new Date(date).toLocaleString() : '—';
 }
 
+/** The value a datetime-local input wants: local time, no zone, to the minute. */
+function toLocalInput(date: string | null) {
+  if (!date) return '';
+  const d = new Date(date);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 async function readJson(res: Response) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(typeof data.message === 'string' ? data.message : 'Request failed');
@@ -85,6 +94,7 @@ export default function CampaignDetailPage() {
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [error, setError] = useState('');
+  const [sendAt, setSendAt] = useState('');
 
   const loadSummary = useCallback(async () => {
     const [c, a] = await Promise.all([
@@ -92,6 +102,7 @@ export default function CampaignDetailPage() {
       fetch(`/api/campaigns/${id}/analytics`, { cache: 'no-store' }).then(readJson),
     ]);
     setCampaign(c);
+    setSendAt(toLocalInput(c.scheduledAt));
     setAnalytics(a);
     if (c.status === 'DRAFT' || c.status === 'SCHEDULED') {
       const n = await fetch(`/api/campaigns/${id}/audience-count`, { cache: 'no-store' }).then(readJson);
@@ -132,11 +143,14 @@ export default function CampaignDetailPage() {
     return () => clearInterval(t);
   }, [live, loadSummary, loadRecipients]);
 
-  async function act(action: 'launch' | 'pause') {
+  async function act(action: 'launch' | 'pause' | 'schedule' | 'unschedule', body?: object) {
     setActionLoading(true);
     setError('');
     try {
-      await readJson(await fetch(`/api/campaigns/${id}/${action}`, { method: 'POST' }));
+      await readJson(await fetch(`/api/campaigns/${id}/${action}`, {
+        method: 'POST',
+        ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      }));
       await loadSummary();
       await loadRecipients(1);
     } catch (err) {
@@ -144,6 +158,11 @@ export default function CampaignDetailPage() {
     } finally {
       setActionLoading(false);
     }
+  }
+
+  function sendNow() {
+    const who = audienceCount === null ? 'everyone in its audience' : `${audienceCount.toLocaleString()} contact${audienceCount === 1 ? '' : 's'}`;
+    if (confirm(`Send this campaign to ${who} now?`)) act('launch');
   }
 
   async function remove() {
@@ -190,9 +209,14 @@ export default function CampaignDetailPage() {
           </div>
         </div>
         <div className="flex gap-2">
-          {(campaign.status === 'DRAFT' || campaign.status === 'PAUSED') && (
+          {notStarted && (
+            <Button size="sm" className="gap-1" onClick={sendNow} disabled={actionLoading}>
+              <Play className="w-3 h-3" /> Send now
+            </Button>
+          )}
+          {campaign.status === 'PAUSED' && (
             <Button size="sm" className="gap-1" onClick={() => act('launch')} disabled={actionLoading}>
-              <Play className="w-3 h-3" /> {campaign.status === 'PAUSED' ? 'Resume' : 'Launch'}
+              <Play className="w-3 h-3" /> Resume
             </Button>
           )}
           {campaign.status === 'RUNNING' && (
@@ -209,12 +233,36 @@ export default function CampaignDetailPage() {
       {error && <p className="text-sm text-destructive mb-4">{error}</p>}
 
       {notStarted ? (
-        <div className="border rounded-lg p-4 mb-6 text-sm">
+        <div className="border rounded-lg p-4 mb-6 text-sm space-y-4">
+          <p>
           {audienceCount === null
             ? 'Counting recipients…'
             : audienceCount === 0
               ? 'No opted-in contacts match this campaign’s audience, so nothing would be sent.'
-              : `${audienceCount.toLocaleString()} opted-in contact${audienceCount === 1 ? '' : 's'} will receive this campaign when you launch it.`}
+              : `${audienceCount.toLocaleString()} opted-in contact${audienceCount === 1 ? '' : 's'} will receive this campaign ${
+                  campaign.status === 'SCHEDULED' ? `on ${when(campaign.scheduledAt)}` : 'when you send or schedule it'
+                }.`}
+          </p>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="space-y-1">
+              <Label htmlFor="sendAt">Send at</Label>
+              <Input id="sendAt" type="datetime-local" value={sendAt} onChange={(e) => setSendAt(e.target.value)} className="w-56" />
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1"
+              disabled={actionLoading || !sendAt || (campaign.status === 'SCHEDULED' && sendAt === toLocalInput(campaign.scheduledAt))}
+              onClick={() => act('schedule', { scheduledAt: new Date(sendAt).toISOString() })}
+            >
+              <CalendarClock className="w-3 h-3" /> {campaign.status === 'SCHEDULED' ? 'Change time' : 'Schedule'}
+            </Button>
+            {campaign.status === 'SCHEDULED' && (
+              <Button size="sm" variant="ghost" disabled={actionLoading} onClick={() => act('unschedule')}>
+                Cancel schedule
+              </Button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-6">

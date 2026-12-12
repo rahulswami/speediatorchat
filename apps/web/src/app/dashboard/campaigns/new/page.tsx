@@ -278,6 +278,7 @@ export default function NewCampaignPage() {
             value={form.scheduledAt}
             onChange={(e) => setForm({ ...form, scheduledAt: e.target.value })}
           />
+          <p className="text-xs text-muted-foreground">Nothing is sent yet. You confirm the time on the next page.</p>
         </div>
         {problems.length > 0 && (
           <ul className="text-xs text-amber-700 list-disc pl-4">

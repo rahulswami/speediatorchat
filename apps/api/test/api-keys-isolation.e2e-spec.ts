@@ -58,7 +58,7 @@ describe('API Key isolation (e2e)', () => {
     const keyResA = await request(app.getHttpServer())
       .post('/v1/api-keys')
       .set('Authorization', `Bearer ${tokenA}`)
-      .send({ name: 'Key A', scopes: ['read:contacts'] });
+      .send({ name: 'Key A', scopes: ['read'] });
     expect(keyResA.status).toBe(201);
     expect(keyResA.body.key).toMatch(/^sk_/);
 

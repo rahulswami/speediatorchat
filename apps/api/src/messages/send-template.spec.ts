@@ -2,7 +2,7 @@ import { whatsAppClient } from '@speediator/whatsapp';
 import { MessagesService } from './messages.service';
 
 describe('MessagesService.sendTemplate', () => {
-  const baseContact = { phone: '919876543210', optedIn: true, optedOut: false };
+  const baseContact = { name: 'Asha', phone: '919876543210', optedIn: true, optedOut: false, attributes: [] as object[] };
   const baseTemplate = { id: 't1', organizationId: 'org', whatsappAccountId: 'acc', name: 'hello_test', language: 'en_US', status: 'APPROVED', category: 'MARKETING' };
 
   function setup(over: { contact?: object; template?: object; accountStatus?: string } = {}) {
@@ -11,7 +11,7 @@ describe('MessagesService.sendTemplate', () => {
       conversation: {
         findFirst: jest.fn(async ({ where }: { where: { id: string; organizationId: string } }) =>
           where.organizationId === 'org'
-            ? { id: 'c1', whatsappAccountId: 'acc', contact: { ...baseContact, ...over.contact }, whatsappAccount: { status: over.accountStatus ?? 'CONNECTED', phoneNumberId: 'PN' } }
+            ? { id: 'c1', whatsappAccountId: 'acc', contact: { ...baseContact, ...over.contact }, whatsappAccount: { id: 'acc', status: over.accountStatus ?? 'CONNECTED', phoneNumberId: 'PN' } }
             : null),
         update: jest.fn(),
       },
@@ -50,6 +50,21 @@ describe('MessagesService.sendTemplate', () => {
   ])('refuses a %s', async (_name, over, message) => {
     const { service, send } = setup(over);
     await expect(service.sendTemplate('org', 'c1', 't1')).rejects.toThrow(message);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('fills in template variables, and refuses to send when one is missing', async () => {
+    const template = { components: [{ type: 'BODY', text: 'Hi {{1}}, code {{2}}' }] };
+    const { service, send } = setup({ template });
+    const name = { source: 'contact' as const, field: 'name' as const };
+    await service.sendTemplate('org', 'c1', 't1', { values: { 'body.1': name, 'body.2': { source: 'static', value: 'A1' } } });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        components: [{ type: 'body', parameters: [{ type: 'text', text: 'Asha' }, { type: 'text', text: 'A1' }] }],
+      }),
+    );
+    send.mockClear();
+    await expect(service.sendTemplate('org', 'c1', 't1', { values: { 'body.1': name } })).rejects.toThrow('Body {{2}}');
     expect(send).not.toHaveBeenCalled();
   });
 

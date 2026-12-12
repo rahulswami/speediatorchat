@@ -22,6 +22,8 @@ export interface NewContactInput extends OptInChoice {
 
 export interface ImportContactsInput extends OptInChoice {
   rows: Array<{ phone: string; name?: string }>;
+  /** Tag names put on every valid row, new or existing. Missing tags are created. */
+  tags?: string[];
 }
 
 export interface SkippedRow {
@@ -193,6 +195,8 @@ export class ContactsService {
       ...updates,
     ]);
 
+    if (input.tags?.length) await this.tagByPhone(organizationId, phones, input.tags);
+
     return {
       created: createResult.count,
       updated: updates.length,
@@ -200,6 +204,33 @@ export class ContactsService {
       keptOptedOut,
       skipped,
     };
+  }
+
+  async idsByPhone(organizationId: string, phones: string[]): Promise<Map<string, string>> {
+    const rows = await this.prisma.contact.findMany({
+      where: { organizationId, phone: { in: phones } },
+      select: { id: true, phone: true },
+    });
+    return new Map(rows.map((c) => [c.phone, c.id]));
+  }
+
+  private async tagByPhone(organizationId: string, phones: string[], tagNames: string[]) {
+    const [ids, tags] = await Promise.all([
+      this.idsByPhone(organizationId, phones),
+      Promise.all(
+        [...new Set(tagNames)].map((name) =>
+          this.prisma.contactTag.upsert({
+            where: { organizationId_name: { organizationId, name } },
+            create: { organizationId, name },
+            update: {},
+          }),
+        ),
+      ),
+    ]);
+    await this.prisma.contactTagMap.createMany({
+      data: tags.flatMap((t) => [...ids.values()].map((contactId) => ({ contactId, tagId: t.id }))),
+      skipDuplicates: true,
+    });
   }
 
   async update(

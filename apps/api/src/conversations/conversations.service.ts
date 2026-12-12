@@ -14,13 +14,24 @@ export class ConversationsService {
 
   async list(
     organizationId: string,
-    opts: { status?: ConversationStatus; assignedTo?: string; page?: number; limit?: number },
+    opts: { status?: ConversationStatus; assignedTo?: string; search?: string; page?: number; limit?: number },
   ) {
-    const { status, assignedTo, page = 1, limit = 30 } = opts;
+    const { status, assignedTo, search, page = 1, limit = 30 } = opts;
+    const digits = search?.replace(/\D/g, '');
     const where = {
       organizationId,
       ...(status ? { status } : {}),
       ...(assignedTo ? { assignedTo } : {}),
+      ...(search
+        ? {
+            contact: {
+              OR: [
+                { name: { contains: search, mode: 'insensitive' as const } },
+                ...(digits ? [{ phone: { contains: digits } }] : []),
+              ],
+            },
+          }
+        : {}),
     };
 
     const [items, total] = await Promise.all([

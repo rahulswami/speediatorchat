@@ -23,6 +23,8 @@ const CreateCampaignSchema = z.object({
   scheduledAt,
 });
 
+const ScheduleCampaignSchema = z.object({ scheduledAt });
+
 const UpdateCampaignSchema = z.object({
   name: z.string().trim().min(1).max(200).optional(),
   audienceFilter: AudienceFilterSchema.optional(),
@@ -108,6 +110,22 @@ export class CampaignsController {
   @Post(':id/launch')
   launch(@CurrentUser() user: RequestUser, @Param('id') id: string) {
     return this.service.launch(user.orgId, id);
+  }
+
+  @Post(':id/schedule')
+  @HttpCode(200)
+  schedule(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(ScheduleCampaignSchema)) body: z.infer<typeof ScheduleCampaignSchema>,
+  ) {
+    return this.service.schedule(user.orgId, id, body.scheduledAt);
+  }
+
+  @Post(':id/unschedule')
+  @HttpCode(200)
+  unschedule(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.unschedule(user.orgId, id);
   }
 
   @Post(':id/pause')
